@@ -1,4 +1,4 @@
-# CI on pull requests; CI + production deploy on every push to main (or a manual run).
+# CI on pull requests; CI + production deploy on every push to main (or a manual run of main).
 # The deploy ships the commit as a git bundle over SSH to the production server, where the
 # deploy key's forced command (Z3C-backend: deploy/server/ssh-gate.sh) runs deploy.sh:
 # previous image kept as rollback, image rebuilt, health check, automatic rollback.
@@ -16,8 +16,10 @@ on:
 permissions:
   contents: read
 
+# Production deploys queue one at a time; any other run (pull request, manual run
+# of another branch) has its own group, so it can never cancel a pending deploy.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || 'production-deploy' }}
+  group: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'production-deploy-frontend' || format('ci-{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -26,8 +28,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: yarn
@@ -43,12 +47,15 @@ jobs:
   deploy:
     needs: test
     if: github.repository == 'nabeelhussainshah/Z3C-frontend' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: ubuntu-24.04
+    # The server runs the deploy detached, so even a timeout here cannot leave it
+    # half-done; this only bounds how long the job follows it.
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Ship the release to the server
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -63,12 +70,13 @@ jobs:
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
           remote() { ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes -o ServerAliveInterval=30 "ubuntu@$HOST" "$@"; }
 
-          deployed=$(remote status "$COMPONENT" | tr -d '[:space:]')
-          if [[ $deployed == "$GITHUB_SHA" ]]; then
-            echo "${GITHUB_SHA::7} is already deployed."
+          read -r deployed health _scripts < <(remote status "$COMPONENT") || true
+          if [[ ${deployed:-} == "$GITHUB_SHA" && ${health:-} == healthy ]]; then
+            echo "${GITHUB_SHA::7} is already deployed and healthy."
             exit 0
           fi
-          if [[ $deployed =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$deployed" HEAD 2>/dev/null; then
+          # Send only the new commits when the server's commit is in this history.
+          if [[ ${deployed:-} =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$deployed" HEAD 2>/dev/null; then
             git bundle create release.bundle "$deployed..HEAD"
           else
             git bundle create release.bundle HEAD
