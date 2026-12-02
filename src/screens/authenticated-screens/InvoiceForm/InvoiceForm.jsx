@@ -1884,7 +1884,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
                     <td data-label="Qty">
                       <FormattedNumberInput
                         aria-label={`Quantity, line ${index + 1}`}
-                        className={`breeze-line-items__input min-w-[5.5rem]${quantityErrorLines.includes(index) ? ' breeze-form-input--invalid' : ''}`}
+                        className={`breeze-line-items__input min-w-[5.5rem] px-1${quantityErrorLines.includes(index) ? ' breeze-form-input--invalid' : ''}`}
                         decimals={0}
                         step={1}
                         min={1}
