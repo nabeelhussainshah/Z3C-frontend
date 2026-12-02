@@ -66,11 +66,11 @@ test.describe('Invoice deletion never touches ZATCA-reported invoices', () => {
     await openInvoiceList(page);
     for (const inv of [DRAFT, DRAFT_2]) {
       await expect(listRow(page, inv.invoiceNumber).getByRole('button', { name: 'Delete invoice' })).toHaveCount(1);
-      await expect(listRow(page, inv.invoiceNumber).getByRole('checkbox')).toBeEnabled();
+      await expect(listRow(page, inv.invoiceNumber).getByRole('checkbox', { name: /^Select / })).toBeEnabled();
     }
     for (const inv of [COMPLIANT, ZATCA_REJECTED, CLEARED, REPORTED]) {
       await expect(listRow(page, inv.invoiceNumber).getByRole('button', { name: 'Delete invoice' })).toHaveCount(0);
-      await expect(listRow(page, inv.invoiceNumber).getByRole('checkbox')).toBeDisabled();
+      await expect(listRow(page, inv.invoiceNumber).getByRole('checkbox', { name: /^Select / })).toBeDisabled();
     }
   });
 
@@ -100,8 +100,8 @@ test.describe('Invoice deletion never touches ZATCA-reported invoices', () => {
     });
     const listLoads = () => callsTo(calls, 'GET', '/invoices').length;
     const loadsBefore = listLoads();
-    await listRow(page, DRAFT.invoiceNumber).getByRole('checkbox').check();
-    await listRow(page, DRAFT_2.invoiceNumber).getByRole('checkbox').check();
+    await listRow(page, DRAFT.invoiceNumber).getByRole('checkbox', { name: /^Select / }).check();
+    await listRow(page, DRAFT_2.invoiceNumber).getByRole('checkbox', { name: /^Select / }).check();
     await page.getByRole('button', { name: 'Delete (2)' }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
 
@@ -113,7 +113,7 @@ test.describe('Invoice deletion never touches ZATCA-reported invoices', () => {
 
   test('changing the search clears the selection, so Delete never counts rows you cannot see', async ({ page }) => {
     await openInvoiceList(page);
-    await listRow(page, DRAFT.invoiceNumber).getByRole('checkbox').check();
+    await listRow(page, DRAFT.invoiceNumber).getByRole('checkbox', { name: /^Select / }).check();
     await expect(page.getByRole('button', { name: 'Delete (1)' })).toBeVisible();
     await page.getByPlaceholder('Search invoices...').fill('REF');
     await page.getByPlaceholder('Search invoices...').press('Enter');

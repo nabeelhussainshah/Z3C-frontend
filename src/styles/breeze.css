@@ -562,6 +562,19 @@
     margin-top: 20px;
   }
 
+  /* A checkbox field framed like a form input (invoice Payment Status). */
+  .breeze-paid-field {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: var(--z3c-control-h);
+    padding: 8px 14px;
+    border: 1px solid var(--z3c-border-field);
+    border-radius: var(--z3c-radius-control);
+    background: var(--z3c-surface-field);
+  }
+
   .breeze-check {
     display: inline-flex;
     align-items: center;
@@ -2953,6 +2966,20 @@
   .dark .breeze-select:disabled {
     background: rgba(12, 24, 40, 0.7);
     color: #8aa0b8;
+  }
+
+  .dark .breeze-paid-field {
+    background: rgba(16, 32, 52, 0.7);
+    border-color: rgba(255, 255, 255, 0.1);
+  }
+
+  .dark .breeze-paid-field .breeze-check {
+    color: #e8eef6;
+  }
+
+  .dark .breeze-paid-field .breeze-check__box:not(:checked) {
+    background-color: rgba(16, 32, 52, 0.9);
+    border-color: rgba(255, 255, 255, 0.28);
   }
 
   .dark .breeze-select {

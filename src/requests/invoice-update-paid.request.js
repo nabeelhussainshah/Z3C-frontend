@@ -23,6 +23,8 @@ const InvoiceUpdatePaidRequest = (token, invoiceId, isPaid) => {
     .catch((err) => {
       if (!err?.[HANDLED_RESPONSE_ERROR]) {
         handleNetworkError(err, 'Invoice payment status update request failed');
+        // Already surfaced to the user: callers must not toast it again.
+        if (err && typeof err === 'object') err[HANDLED_RESPONSE_ERROR] = true;
       }
       throw err;
     });
