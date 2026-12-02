@@ -1,0 +1,74 @@
+# CI on pull requests; CI + production deploy on every push to main (or a manual run).
+# The deploy ships the commit as a git bundle over SSH to the production server, where the
+# deploy key's forced command (Z3C-backend: deploy/server/ssh-gate.sh) runs deploy.sh:
+# previous image kept as rollback, image rebuilt, health check, automatic rollback.
+# This repository is public: the server address and key are secrets, and the server
+# prints only short status lines.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-{0}', github.ref) || 'production-deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: yarn
+      - run: yarn install --frozen-lockfile
+      - run: yarn lint
+      - run: yarn build
+      - name: Browser tests
+        run: |
+          npx playwright install --with-deps firefox
+          yarn test:e2e --reporter=line
+
+  deploy:
+    needs: test
+    if: github.repository == 'nabeelhussainshah/Z3C-frontend' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Ship the release to the server
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          COMPONENT: frontend
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          remote() { ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o BatchMode=yes -o ServerAliveInterval=30 "ubuntu@$HOST" "$@"; }
+
+          deployed=$(remote status "$COMPONENT" | tr -d '[:space:]')
+          if [[ $deployed == "$GITHUB_SHA" ]]; then
+            echo "${GITHUB_SHA::7} is already deployed."
+            exit 0
+          fi
+          if [[ $deployed =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$deployed" HEAD 2>/dev/null; then
+            git bundle create release.bundle "$deployed..HEAD"
+          else
+            git bundle create release.bundle HEAD
+          fi
+          remote deploy "$COMPONENT" "$GITHUB_SHA" "$GITHUB_REF_NAME" < release.bundle
