@@ -9,6 +9,7 @@ const InvoiceListRequest = async (token, params = {}) => {
   if (params.status) queryParams.append('status', params.status);
   if (params.invoiceType) queryParams.append('invoiceType', params.invoiceType);
   if (params.paymentType) queryParams.append('paymentType', params.paymentType);
+  if (params.isPaid !== undefined && params.isPaid !== '') queryParams.append('isPaid', params.isPaid);
   if (params.fromDate) queryParams.append('fromDate', params.fromDate);
   if (params.toDate) queryParams.append('toDate', params.toDate);
 

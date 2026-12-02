@@ -6,7 +6,7 @@ import AsyncSelect from 'react-select/async';
 import { useAtomValue } from 'jotai';
 
 // APIs
-import { InvoiceCreateRequest, InvoiceDetailRequest, InvoiceUpdateRequest, InvoiceCheckComplianceRequest, InvoiceSubmitToZatcaRequest, InvoicePdfDownloadRequest, InvoiceProformaPdfDownloadRequest, CustomerListRequest, CurrencyListRequest, VatExemptionCodesRequest } from '../../../requests';
+import { InvoiceCreateRequest, InvoiceDetailRequest, InvoiceUpdateRequest, InvoiceUpdatePaidRequest, InvoiceCheckComplianceRequest, InvoiceSubmitToZatcaRequest, InvoicePdfDownloadRequest, InvoiceProformaPdfDownloadRequest, CustomerListRequest, CurrencyListRequest, VatExemptionCodesRequest } from '../../../requests';
 
 // Utils
 import { Footer, ErrorFallback, ZatcaXmlViewer } from '../../../components';
@@ -50,6 +50,8 @@ const INITIAL_FORM_DATA = {
     // Invoice currency. exchangeRate = SAR per 1 unit; only used when currency is not SAR.
     currency: 'SAR',
     exchangeRate: '',
+    isPaid: false,
+    paidAt: null,
   },
   validations: {
     referenceNumber: { isRequired: true, label: 'Reference Number' },
@@ -113,6 +115,11 @@ const PAYMENT_TYPE_OPTIONS = [
   { value: 'BANK_CARD', label: 'BANK CARD' },
 ];
 
+const PROFORMA_BLOCKED_STATUSES = new Set([
+  'CLEARED', 'REPORTED', 'ACCEPTED', 'FINALIZED',
+  'PENDING_CLEARANCE', 'CLEARANCE_QUEUED', 'CLEARANCE_PROCESSING', 'CLEARANCE_UNKNOWN',
+]);
+
 function InvoiceForm() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -169,6 +176,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
   const invoicePerms = useMemo(() => getNormalizedModulePermissions(parseLoginInfo(loginInfoValue), 'invoice'), [loginInfoValue]);
   const [formData, _formData] = useState({ ...INITIAL_FORM_DATA });
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isUpdatingPaid, _isUpdatingPaid] = useState(false);
   const [isXmlViewerOpen, _isXmlViewerOpen] = useState(false);
   const handleCloseXmlViewer = useCallback(() => _isXmlViewerOpen(false), []);
   // A saved invoice that has been compliance-checked or submitted has ZATCA XML.
@@ -299,6 +307,8 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
             apiData.currency && apiData.currency.toUpperCase() !== 'SAR' && apiData.exchangeRate != null
               ? String(apiData.exchangeRate)
               : '',
+          isPaid: Boolean(apiData.isPaid ?? apiData.invoicePaid === 'Yes'),
+          paidAt: apiData.paidAt || null,
           status: apiData.status || '',
         },
       }));
@@ -326,6 +336,53 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
   }, [invoiceData]);
 
   // *********** Handlers ***********
+  const handleToggleInvoicePaid = async (nextPaid) => {
+    if (isUpdatingPaid) return;
+    const previousPaid = Boolean(formData.data.isPaid);
+    const previousPaidAt = formData.data.paidAt || null;
+
+    _formData((old) => ({
+      ...old,
+      data: {
+        ...old.data,
+        isPaid: nextPaid,
+        paidAt: nextPaid ? (old.data.paidAt || new Date().toISOString()) : null,
+      },
+    }));
+
+    if (id && invoicePerms.update) {
+      try {
+        _isUpdatingPaid(true);
+        const res = await InvoiceUpdatePaidRequest(decodedToken, id, nextPaid);
+        const updatedDoc = res?.data ?? res;
+        _formData((old) => ({
+          ...old,
+          data: {
+            ...old.data,
+            isPaid: Boolean(updatedDoc?.isPaid ?? nextPaid),
+            paidAt: updatedDoc?.paidAt ?? (nextPaid ? old.data.paidAt : null),
+          },
+        }));
+        showToast(
+          nextPaid ? 'Invoice marked as paid!' : 'Invoice marked as unpaid!',
+          'success'
+        );
+      } catch (err) {
+        _formData((old) => ({
+          ...old,
+          data: {
+            ...old.data,
+            isPaid: previousPaid,
+            paidAt: previousPaidAt,
+          },
+        }));
+        showToast(err?.message || 'Failed to update invoice payment status', 'error');
+      } finally {
+        _isUpdatingPaid(false);
+      }
+    }
+  };
+
   const handleChangeFormData = (e) => {
     const { name, value } = e.target;
     _formData((old) => ({
@@ -595,6 +652,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
       invoiceType: formData.data.invoiceType || 'B2B',
       vat: Number(formData.data.vat),
       note: formData.data.note,
+      isPaid: Boolean(formData.data.isPaid),
       currency: currencyCode,
       ...(isForeignCurrency && { exchangeRate: Number(formData.data.exchangeRate) }),
       grandTotal: totals.grandTotal,
@@ -1522,6 +1580,34 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
           step: '0.01',
           placeholder: '15',
         })}
+        {FIELD({
+          label: 'Payment Status',
+          name: 'isPaid',
+          hint:
+            formData.data.isPaid && formData.data.paidAt
+              ? `Settled on ${new Date(formData.data.paidAt).toISOString().split('T')[0]}`
+              : id && !canEditInvoice && invoicePerms.update
+                ? 'Updates payment status immediately without modifying ZATCA tax fields.'
+                : undefined,
+          children: (
+            <div className="min-h-[var(--z3c-control-h)] flex items-center justify-between gap-3 px-3.5 py-2 rounded-[var(--z3c-radius-control)] border border-[var(--z3c-border-field)] bg-[var(--z3c-surface-field)]">
+              <label className="breeze-check" htmlFor="invoice-isPaid">
+                <input
+                  id="invoice-isPaid"
+                  type="checkbox"
+                  className="breeze-check__box"
+                  checked={Boolean(formData.data.isPaid)}
+                  disabled={isUpdatingPaid || (Boolean(id) && !invoicePerms.update) || (!id && !canEditInvoice)}
+                  onChange={(e) => handleToggleInvoicePaid(e.target.checked)}
+                />
+                <span>Mark invoice as paid</span>
+              </label>
+              <span className={`breeze-pill ${formData.data.isPaid ? 'breeze-pill--success' : 'breeze-pill--muted'}`}>
+                {formData.data.isPaid ? 'Paid' : 'Unpaid'}
+              </span>
+            </div>
+          ),
+        })}
       </div>
     </section>
   );
@@ -1884,7 +1970,10 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
   };
 
   const FOOTER_ACTION_BAR = () => {
-    const isDraftOrNew = !id || formData.data.status === 'DRAFT' || formData.data.status === '';
+    const canPrintProforma =
+      !id ||
+      (!PROFORMA_BLOCKED_STATUSES.has(formData.data.status) &&
+        !['CREDIT_NOTE', 'DEBIT_NOTE'].includes(formData.data.invoiceType));
     const actionsDisabled = isSubmitting || invoiceData?.isError;
 
     const handleSendToZatcaAction = () => {
@@ -1994,7 +2083,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
               <span className="material-symbols-outlined" aria-hidden="true">print</span>
               Print Invoice
             </button>
-            {isDraftOrNew ? (
+            {canPrintProforma ? (
               <button
                 type="button"
                 onClick={handlePrintProformaAction}

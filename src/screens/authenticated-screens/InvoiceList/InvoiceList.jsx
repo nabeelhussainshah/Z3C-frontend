@@ -10,6 +10,7 @@ import { useAtomValue } from 'jotai';
 import {
   InvoiceListRequest,
   InvoiceDeleteRequest,
+  InvoiceUpdatePaidRequest,
   InvoicePdfDownloadRequest,
   InvoiceProformaPdfDownloadRequest,
   InvoiceCreateCreditNoteRequest,
@@ -31,6 +32,10 @@ const STATUS_FILTER_OPTIONS = [
 ];
 const INVOICE_TYPE_FILTER_OPTIONS = ['B2B', 'B2C', 'B2G', 'CREDIT_NOTE', 'DEBIT_NOTE'];
 const PAYMENT_TYPE_FILTER_OPTIONS = ['CASH', 'CREDIT_CARD', 'BANK_TRANSFER', 'CHECK', 'BANK_CARD', 'OTHER'];
+const PROFORMA_BLOCKED_STATUSES = new Set([
+  'CLEARED', 'REPORTED', 'ACCEPTED', 'FINALIZED',
+  'PENDING_CLEARANCE', 'CLEARANCE_QUEUED', 'CLEARANCE_PROCESSING', 'CLEARANCE_UNKNOWN',
+]);
 
 function InvoiceList() {
   const navigate = useNavigate();
@@ -57,6 +62,7 @@ function InvoiceList() {
     status: '',
     invoiceType: '',
     paymentType: '',
+    isPaid: '',
     fromDate: '',
     toDate: '',
   });
@@ -71,6 +77,7 @@ function InvoiceList() {
       status: filters.status || undefined,
       invoiceType: filters.invoiceType || undefined,
       paymentType: filters.paymentType || undefined,
+      isPaid: filters.isPaid !== '' ? filters.isPaid : undefined,
       fromDate: filters.fromDate ? new Date(filters.fromDate).toISOString() : undefined,
       toDate: filters.toDate ? new Date(`${filters.toDate}T23:59:59`).toISOString() : undefined,
     };
@@ -99,6 +106,7 @@ function InvoiceList() {
       status: '',
       invoiceType: '',
       paymentType: '',
+      isPaid: '',
       fromDate: '',
       toDate: '',
     });
@@ -226,6 +234,19 @@ function InvoiceList() {
                         {type.replace(/_/g, ' ')}
                       </option>
                     ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="breeze-panel__label" htmlFor="invoice-filter-paid">Payment Status</label>
+                  <select
+                    id="invoice-filter-paid"
+                    value={filters.isPaid}
+                    onChange={(e) => handleFilterChange('isPaid', e.target.value)}
+                    className="breeze-select"
+                  >
+                    <option value="">All</option>
+                    <option value="true">Paid</option>
+                    <option value="false">Unpaid</option>
                   </select>
                 </div>
                 <div>
@@ -365,6 +386,7 @@ function InvoicesTableContent({
   const [isDeleting, _isDeleting] = useState(false);
   const [isBulkDeleting, _isBulkDeleting] = useState(false);
   const [actionBusyId, _actionBusyId] = useState(null);
+  const [paidBusyId, _paidBusyId] = useState(null);
   const [isComplianceResponseModalOpen, _isComplianceResponseModalOpen] = useState(false);
   const [complianceResponseToShow, _complianceResponseToShow] = useState(null);
   const [isClearanceResponseModalOpen, _isClearanceResponseModalOpen] = useState(false);
@@ -558,10 +580,31 @@ function InvoicesTableContent({
     [decodedToken, refreshInvoices]
   );
 
+  const handleTogglePaid = useCallback(
+    async (invoice, nextPaid) => {
+      if (!invoice?._id || paidBusyId) return;
+      try {
+        _paidBusyId(invoice._id);
+        await InvoiceUpdatePaidRequest(decodedToken, invoice._id, nextPaid);
+        showToast(
+          nextPaid ? 'Invoice marked as paid!' : 'Invoice marked as unpaid!',
+          'success'
+        );
+        refreshInvoices?.();
+      } catch (err) {
+        showToast(err?.message || 'Failed to update invoice payment status', 'error');
+      } finally {
+        _paidBusyId(null);
+      }
+    },
+    [decodedToken, paidBusyId, refreshInvoices]
+  );
+
   const handleRowClick = useCallback((row, event) => {
     if (!row.original?._id) return;
     if (
       event.target.closest('input[type="checkbox"]') ||
+      event.target.closest('label') ||
       event.target.closest('button') ||
       event.target.closest('a')
     ) return;
@@ -680,15 +723,44 @@ function InvoicesTableContent({
         ),
       },
       {
-        accessorKey: 'invoicePaid',
+        id: 'isPaid',
+        accessorFn: (row) => Boolean(row.isPaid ?? row.invoicePaid === 'Yes'),
         header: 'Invoice Paid',
         enableSorting: true,
-        cell: ({ getValue }) => {
-          const paid = getValue();
-          return (
-            <span className={`breeze-pill ${paid === 'Yes' ? 'breeze-pill--success' : 'breeze-pill--muted'}`}>
-              {paid}
+        cell: ({ getValue, row }) => {
+          const paid = Boolean(getValue());
+          const isRowPaidBusy = paidBusyId === row.original._id;
+          const pill = (
+            <span className={`breeze-pill ${paid ? 'breeze-pill--success' : 'breeze-pill--muted'}`}>
+              {paid ? 'Paid' : 'Unpaid'}
             </span>
+          );
+          if (!invoicePerms.update) {
+            return pill;
+          }
+          return (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={paid}
+              aria-label={`Paid status for ${row.original.invoiceNumber}`}
+              disabled={isRowPaidBusy}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleTogglePaid(row.original, !paid);
+              }}
+              className="inline-flex items-center gap-2 bg-transparent border-0 p-0 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed"
+            >
+              <span
+                aria-hidden="true"
+                className={`material-symbols-outlined text-[19px] leading-none ${
+                  paid ? 'text-[var(--z3c-primary)]' : 'text-[var(--z3c-placeholder)]'
+                }`}
+              >
+                {paid ? 'check_box' : 'check_box_outline_blank'}
+              </span>
+              {pill}
+            </button>
           );
         },
       },
@@ -738,7 +810,9 @@ function InvoicesTableContent({
           const canCreateCreditNote = !!statusConfig?.canCreateCreditNote;
           const canCreateDebitNote = !!statusConfig?.canCreateDebitNote;
           const canCheckCompliance = !!statusConfig?.canCheckCompliance;
-          const canPrintProforma = row.original.status === 'DRAFT';
+          const canPrintProforma =
+            !PROFORMA_BLOCKED_STATUSES.has(row.original.status) &&
+            !['CREDIT_NOTE', 'DEBIT_NOTE'].includes(row.original.invoiceType);
           const hasZatcaXml = [row.original.compliance, row.original.clearance].some(
             (result) => result && Object.keys(result).length > 0
           );
@@ -862,7 +936,10 @@ function InvoicesTableContent({
       handlePrintInvoice,
       handleReportToZatca,
       handleCheckCompliance,
+      handleTogglePaid,
       actionBusyId,
+      paidBusyId,
+      invoicePerms.update,
       isInvoiceDeletable,
     ]
   );
