@@ -99,6 +99,22 @@ const SELECT_MENU_STYLES = {
   menuPortal: (base) => ({ ...base, zIndex: 60 }),
 };
 
+/**
+ * A line's per-unit discount in major units, as the backend computes it: the
+ * stored discount_amount when present, else round(price × percentage) in minor
+ * units. Invoices sent through the API may carry only a percentage; the form
+ * saves discount_amount, so it must not reload as 0 and drop the discount.
+ */
+const loadedDiscountAmount = (item) => {
+  if (item.discount_amount != null) return item.discount_amount / 100;
+  const pct = Number(item.discount_percentage) || 0;
+  const price = Number(item.price) || 0;
+  return pct > 0 ? Math.round((pct / 100) * price) / 100 : 0;
+};
+
+/** Credit and debit notes keep the type, currency and exchange rate of the invoice they correct. */
+const NOTE_TYPES = ['CREDIT_NOTE', 'DEBIT_NOTE'];
+
 const INVOICE_TYPE_OPTIONS = [
   { value: 'B2B', label: 'B2B' },
   { value: 'B2C', label: 'B2C' },
@@ -210,6 +226,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
 
   const currencyCode = formData.data.currency || 'SAR';
   const isForeignCurrency = currencyCode !== 'SAR';
+  const isNote = NOTE_TYPES.includes(formData.data.invoiceType);
   // Keep an existing invoice's currency selectable even if it was deactivated since.
   const currencyOptions = currencies.some((c) => c.code === currencyCode)
     ? currencies
@@ -316,7 +333,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
           quantity: item.quantity || 1,
           // API returns price and discount_amount in minor units (cents/halala) of the invoice currency; convert to major units
           price: item.price ? item.price / 100 : 0,
-          discount_amount: item.discount_amount ? item.discount_amount / 100 : 0,
+          discount_amount: loadedDiscountAmount(item),
           discount_percentage: item.discount_percentage || 0,
           taxExempt: item.taxExempt || false,
           taxExemptReason: item.taxExemptReason || '',
@@ -1515,6 +1532,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
               name="invoiceType"
               value={formData.data.invoiceType || 'B2B'}
               onChange={handleChangeFormData}
+              disabled={isNote}
               className="breeze-select"
             >
               {INVOICE_TYPE_OPTIONS.map((option) => (
@@ -1564,12 +1582,16 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
         {FIELD({
           label: 'Currency',
           name: 'currency',
+          hint: isNote && !isForeignCurrency
+            ? 'A credit or debit note uses the currency of the invoice it corrects.'
+            : undefined,
           children: (
             <select
               id="invoice-currency"
               name="currency"
               value={currencyCode}
               onChange={handleCurrencyChange}
+              disabled={isNote}
               className="breeze-select"
             >
               {currencyOptions.map((c) => (
@@ -1588,7 +1610,10 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
           min: '0',
           step: '0.000001',
           placeholder: 'e.g. 3.75',
-          hint: 'Use the Saudi Central Bank daily rate for the date VAT becomes due. The VAT total is also reported to ZATCA in SAR at this rate.',
+          disabled: isNote,
+          hint: isNote
+            ? 'A credit or debit note uses the currency and exchange rate of the invoice it corrects.'
+            : 'Use the Saudi Central Bank daily rate for the date VAT becomes due. The VAT total is also reported to ZATCA in SAR at this rate.',
         })}
         {TEXT_FIELD({
           label: 'Note',

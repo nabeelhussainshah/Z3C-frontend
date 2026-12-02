@@ -834,7 +834,11 @@ function InvoicesTableContent({
         enableSorting: true,
         cell: ({ getValue, row }) => {
           const currency = row.original.currency || 'SAR';
-          return <span className="font-bold">{getValue()?.toLocaleString()} {currency}</span>;
+          const value = getValue();
+          const amount = value == null
+            ? ''
+            : Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          return <span className="font-bold">{amount} {currency}</span>;
         },
       },
       {
