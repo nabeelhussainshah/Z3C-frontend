@@ -205,8 +205,9 @@ test.describe('Invoice list — currency-aware totals', () => {
     await signIn(page);
     await page.goto('/invoices');
 
-    await expect(page.getByText('115 USD')).toBeVisible();
-    await expect(page.getByText('230 SAR')).toBeVisible();
+    // Always 2 decimals, in the invoice's own currency.
+    await expect(page.getByText('115.00 USD')).toBeVisible();
+    await expect(page.getByText('230.00 SAR')).toBeVisible();
     await expect(page.getByText('431.25 USD')).toHaveCount(0);
   });
 });

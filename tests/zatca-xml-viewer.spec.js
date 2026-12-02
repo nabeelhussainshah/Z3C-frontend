@@ -240,6 +240,12 @@ test.describe('ZATCA XML viewer', () => {
     await expect(dialog(page).getByText('XSD_ZATCA_VALID')).toBeVisible();
   });
 
+  test('a credit note against a standard invoice is described as sent for clearance', async ({ page }) => {
+    await openViewerFromList(page, { view: xmlView({ invoiceType: 'CREDIT_NOTE', standard: true }) });
+    await dialog(page).getByRole('tab', { name: 'Submitted for clearance Cleared' }).click();
+    await expect(dialog(page).getByText('Signed XML sent to the ZATCA gateway for clearance.')).toBeVisible();
+  });
+
   test('compliance tab: SDK stages and coded warnings; legacy SAR XML of a USD invoice shows a notice, not a failure', async ({ page }) => {
     await openViewerFromList(page);
     await dialog(page).getByRole('tab', { name: /Compliance check/ }).click();

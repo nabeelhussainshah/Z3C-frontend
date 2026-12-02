@@ -34,10 +34,11 @@ const CHECK_STATUS = {
   fail: { icon: 'cancel', className: 'text-red-600' },
 };
 
-function describeSource(doc, invoiceType) {
+function describeSource(doc, view) {
   if (doc.kind === 'compliance') return 'Validated locally with the ZATCA SDK (Check Compliance). This XML is not sent to ZATCA.';
   if (doc.kind === 'cleared') return 'Returned by ZATCA with its stamp and QR code. This is the cleared invoice.';
-  return ['B2B', 'B2G'].includes(invoiceType)
+  // `standard` covers credit/debit notes against a B2B/B2G invoice (older APIs lack it).
+  return (view.standard ?? ['B2B', 'B2G'].includes(view.invoiceType))
     ? 'Signed XML sent to the ZATCA gateway for clearance.'
     : 'Signed XML reported to the ZATCA gateway.';
 }
@@ -347,7 +348,7 @@ function DocumentPanel({ doc, view }) {
           <OutcomeBadge outcome={doc.outcome} />
           <span className="text-xs text-[#4c669a]">{formatDateTime(doc.processedAt)}</span>
         </div>
-        <p className="text-sm text-[#0d121b] dark:text-gray-200 flex-1 min-w-[16rem]">{describeSource(doc, view.invoiceType)}</p>
+        <p className="text-sm text-[#0d121b] dark:text-gray-200 flex-1 min-w-[16rem]">{describeSource(doc, view)}</p>
         {doc.stages.length > 0 && (
           <div className="flex flex-wrap gap-1.5" data-testid="sdk-stages">
             {doc.stages.map((s) => (
