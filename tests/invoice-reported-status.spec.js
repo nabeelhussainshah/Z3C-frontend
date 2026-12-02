@@ -40,6 +40,6 @@ for (const status of ['REPORTED', 'ACCEPTED']) {
     await expect(row.getByRole('button', { name: 'Create debit note' })).toBeVisible();
     await expect(row.getByRole('button', { name: 'Report to ZATCA' })).toBeDisabled();
     await expect(row.getByRole('button', { name: 'Delete invoice' })).toHaveCount(0);
-    await expect(row.getByRole('checkbox')).toBeDisabled();
+    await expect(row.getByRole('checkbox', { name: /^Select / })).toBeDisabled();
   });
 }

@@ -71,7 +71,7 @@ async function fillValidInvoice(page, { price = '100' } = {}) {
   await page.getByPlaceholder('Description of product...').fill('Consulting services');
   await page.getByPlaceholder('SKU').fill('C-1');
   // number inputs in a row: [0] qty, [1] price, [2] discount per unit, [3] discount %
-  await row.locator('input[type="number"]').nth(1).fill(price);
+  await row.locator('input[aria-label^="Price, line"]').fill(price);
 }
 
 async function chooseAction(page, label) {
@@ -205,8 +205,9 @@ test.describe('Invoice list — currency-aware totals', () => {
     await signIn(page);
     await page.goto('/invoices');
 
-    await expect(page.getByText('115 USD')).toBeVisible();
-    await expect(page.getByText('230 SAR')).toBeVisible();
+    // Always 2 decimals, in the invoice's own currency.
+    await expect(page.getByText('115.00 USD')).toBeVisible();
+    await expect(page.getByText('230.00 SAR')).toBeVisible();
     await expect(page.getByText('431.25 USD')).toHaveCount(0);
   });
 });

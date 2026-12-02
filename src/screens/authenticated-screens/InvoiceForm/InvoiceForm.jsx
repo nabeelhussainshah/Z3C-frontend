@@ -6,11 +6,12 @@ import AsyncSelect from 'react-select/async';
 import { useAtomValue } from 'jotai';
 
 // APIs
-import { InvoiceCreateRequest, InvoiceDetailRequest, InvoiceUpdateRequest, InvoiceCheckComplianceRequest, InvoiceSubmitToZatcaRequest, InvoicePdfDownloadRequest, InvoiceProformaPdfDownloadRequest, CustomerListRequest, CurrencyListRequest, VatExemptionCodesRequest } from '../../../requests';
+import { InvoiceCreateRequest, InvoiceDetailRequest, InvoiceUpdateRequest, InvoiceUpdatePaidRequest, InvoiceCheckComplianceRequest, InvoiceSubmitToZatcaRequest, InvoicePdfDownloadRequest, InvoiceProformaPdfDownloadRequest, CustomerListRequest, CurrencyListRequest, VatExemptionCodesRequest } from '../../../requests';
 
 // Utils
-import { Footer, ErrorFallback, ZatcaXmlViewer } from '../../../components';
-import { showToast, preventEnterSubmit, validateSubmissionData, decodeString, INVOICE_STATUSES, parseLoginInfo, getNormalizedModulePermissions, OUT_OF_SCOPE_CODE, isVatZero, vatRateError, groupExemptionCodes, matchExemptionCodeByText, nextExemptionReason, validateLineExemptions } from '../../../utils';
+import { Footer, ErrorFallback, ZatcaXmlViewer, FormattedNumberInput } from '../../../components';
+import { showToast, preventEnterSubmit, validateSubmissionData, decodeString, INVOICE_STATUSES, parseLoginInfo, getNormalizedModulePermissions, OUT_OF_SCOPE_CODE, isVatZero, vatRateError, groupExemptionCodes, matchExemptionCodeByText, nextExemptionReason, validateLineExemptions, canPrintProforma, formatMinor } from '../../../utils';
+import { HANDLED_RESPONSE_ERROR } from '../../../requests/api.config';
 import { auth, loginInfo } from '../../../atoms';
 
 const INITIAL_FORM_DATA = {
@@ -50,6 +51,8 @@ const INITIAL_FORM_DATA = {
     // Invoice currency. exchangeRate = SAR per 1 unit; only used when currency is not SAR.
     currency: 'SAR',
     exchangeRate: '',
+    isPaid: false,
+    paidAt: null,
   },
   validations: {
     referenceNumber: { isRequired: true, label: 'Reference Number' },
@@ -95,6 +98,22 @@ const getExchangeRateError = ({ currency, exchangeRate }) => {
 const SELECT_MENU_STYLES = {
   menuPortal: (base) => ({ ...base, zIndex: 60 }),
 };
+
+/**
+ * A line's per-unit discount in major units, as the backend computes it: the
+ * stored discount_amount when present, else round(price × percentage) in minor
+ * units. Invoices sent through the API may carry only a percentage; the form
+ * saves discount_amount, so it must not reload as 0 and drop the discount.
+ */
+const loadedDiscountAmount = (item) => {
+  if (item.discount_amount != null) return item.discount_amount / 100;
+  const pct = Number(item.discount_percentage) || 0;
+  const price = Number(item.price) || 0;
+  return pct > 0 ? Math.round((pct / 100) * price) / 100 : 0;
+};
+
+/** Credit and debit notes keep the type, currency and exchange rate of the invoice they correct. */
+const NOTE_TYPES = ['CREDIT_NOTE', 'DEBIT_NOTE'];
 
 const INVOICE_TYPE_OPTIONS = [
   { value: 'B2B', label: 'B2B' },
@@ -169,6 +188,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
   const invoicePerms = useMemo(() => getNormalizedModulePermissions(parseLoginInfo(loginInfoValue), 'invoice'), [loginInfoValue]);
   const [formData, _formData] = useState({ ...INITIAL_FORM_DATA });
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isUpdatingPaid, _isUpdatingPaid] = useState(false);
   const [isXmlViewerOpen, _isXmlViewerOpen] = useState(false);
   const handleCloseXmlViewer = useCallback(() => _isXmlViewerOpen(false), []);
   // A saved invoice that has been compliance-checked or submitted has ZATCA XML.
@@ -206,6 +226,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
 
   const currencyCode = formData.data.currency || 'SAR';
   const isForeignCurrency = currencyCode !== 'SAR';
+  const isNote = NOTE_TYPES.includes(formData.data.invoiceType);
   // Keep an existing invoice's currency selectable even if it was deactivated since.
   const currencyOptions = currencies.some((c) => c.code === currencyCode)
     ? currencies
@@ -254,7 +275,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
     const vatAmount = (vatCents / 100).toFixed(2);
     const grandTotal = ((totalCents + vatCents) / 100).toFixed(2);
 
-    return { subtotal, vatAmount, grandTotal };
+    return { subtotal, vatAmount, grandTotal, subtotalCents: totalCents, vatCents, grandTotalCents: totalCents + vatCents };
   }, [lineItems, formData.data.vat]);
 
   useEffect(() => {
@@ -299,6 +320,8 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
             apiData.currency && apiData.currency.toUpperCase() !== 'SAR' && apiData.exchangeRate != null
               ? String(apiData.exchangeRate)
               : '',
+          isPaid: Boolean(apiData.isPaid),
+          paidAt: apiData.paidAt || null,
           status: apiData.status || '',
         },
       }));
@@ -310,7 +333,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
           quantity: item.quantity || 1,
           // API returns price and discount_amount in minor units (cents/halala) of the invoice currency; convert to major units
           price: item.price ? item.price / 100 : 0,
-          discount_amount: item.discount_amount ? item.discount_amount / 100 : 0,
+          discount_amount: loadedDiscountAmount(item),
           discount_percentage: item.discount_percentage || 0,
           taxExempt: item.taxExempt || false,
           taxExemptReason: item.taxExemptReason || '',
@@ -326,6 +349,70 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
   }, [invoiceData]);
 
   // *********** Handlers ***********
+  const handleToggleInvoicePaid = async (nextPaid) => {
+    if (isUpdatingPaid) return;
+    const previousPaid = Boolean(formData.data.isPaid);
+    const previousPaidAt = formData.data.paidAt || null;
+
+    _formData((old) => ({
+      ...old,
+      data: {
+        ...old.data,
+        isPaid: nextPaid,
+        paidAt: nextPaid ? (old.data.paidAt || new Date().toISOString()) : null,
+      },
+    }));
+
+    if (id && invoicePerms.update) {
+      try {
+        _isUpdatingPaid(true);
+        const res = await InvoiceUpdatePaidRequest(decodedToken, id, nextPaid);
+        const updatedDoc = res?.data ?? res;
+        _formData((old) => ({
+          ...old,
+          data: {
+            ...old.data,
+            isPaid: Boolean(updatedDoc?.isPaid ?? nextPaid),
+            paidAt: updatedDoc?.paidAt ?? (nextPaid ? old.data.paidAt : null),
+          },
+        }));
+        showToast(
+          nextPaid ? 'Invoice marked as paid!' : 'Invoice marked as unpaid!',
+          'success'
+        );
+      } catch (err) {
+        _formData((old) => ({
+          ...old,
+          data: {
+            ...old.data,
+            isPaid: previousPaid,
+            paidAt: previousPaidAt,
+          },
+        }));
+        if (!err?.[HANDLED_RESPONSE_ERROR]) {
+          showToast(err?.message || 'Failed to update invoice payment status', 'error');
+        }
+      } finally {
+        _isUpdatingPaid(false);
+      }
+    }
+  };
+
+  // The settled date in the user's own timezone (YYYY-MM-DD), and, for a saved
+  // invoice, that the checkbox saves at once and leaves ZATCA data alone.
+  const paidSettledOn =
+    formData.data.isPaid && formData.data.paidAt
+      ? new Date(formData.data.paidAt).toLocaleDateString('en-CA')
+      : null;
+  const paidSavesImmediately = Boolean(id) && invoicePerms.update && !invoiceData?.isError;
+  const paidStatusHint =
+    [
+      paidSettledOn && `Settled on ${paidSettledOn}.`,
+      paidSavesImmediately && 'Saved immediately; ZATCA tax data is not changed.',
+    ]
+      .filter(Boolean)
+      .join(' ') || undefined;
+
   const handleChangeFormData = (e) => {
     const { name, value } = e.target;
     _formData((old) => ({
@@ -595,6 +682,10 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
       invoiceType: formData.data.invoiceType || 'B2B',
       vat: Number(formData.data.vat),
       note: formData.data.note,
+      // Only a new invoice sends its paid status; a saved invoice's is changed
+      // through PATCH /invoices/:id/paid alone, so saving a form that was opened
+      // before someone else marked the invoice paid cannot undo that.
+      ...(!id && { isPaid: Boolean(formData.data.isPaid) }),
       currency: currencyCode,
       ...(isForeignCurrency && { exchangeRate: Number(formData.data.exchangeRate) }),
       grandTotal: totals.grandTotal,
@@ -1276,8 +1367,14 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
           };
         }
 
-        // Handle quantity or price change - recalculate discount_amount from percentage based on new unit price
-        if (field === 'quantity' || field === 'price') {
+        // The discount is per unit, so a quantity change leaves it as entered
+        // (recomputing it from the 2-decimal percentage would drift).
+        if (field === 'quantity') {
+          return { ...item, quantity: formattedValue };
+        }
+
+        // Price change - recalculate discount_amount from percentage based on new unit price
+        if (field === 'price') {
           const updatedItem = {
             ...item,
             [field]: formattedValue,
@@ -1313,12 +1410,21 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
   const inputClassName = (name, extra = '') =>
     `breeze-form-input${formData.errors[name] ? ' breeze-form-input--invalid' : ''}${extra ? ` ${extra}` : ''}`;
 
-  const FIELD = ({ label, name, required, hint, children }) => (
+  // headingOnly: the heading is plain text with an id (for aria-labelledby), not a
+  // <label> — for fields whose control has its own label, so clicking the heading
+  // does not toggle it.
+  const FIELD = ({ label, name, required, hint, headingOnly, children }) => (
     <div className="breeze-form-field">
-      <label className="breeze-field__label" htmlFor={`invoice-${name}`}>
-        {label}
-        {required ? <span className="breeze-form-required" aria-hidden="true"> *</span> : null}
-      </label>
+      {headingOnly ? (
+        <span className="breeze-field__label" id={`invoice-${name}-heading`}>
+          {label}
+        </span>
+      ) : (
+        <label className="breeze-field__label" htmlFor={`invoice-${name}`}>
+          {label}
+          {required ? <span className="breeze-form-required" aria-hidden="true"> *</span> : null}
+        </label>
+      )}
       {children}
       {hint && !formData.errors[name] ? <p className="breeze-form-hint">{hint}</p> : null}
       {formData.errors[name] ? (
@@ -1432,6 +1538,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
               name="invoiceType"
               value={formData.data.invoiceType || 'B2B'}
               onChange={handleChangeFormData}
+              disabled={isNote}
               className="breeze-select"
             >
               {INVOICE_TYPE_OPTIONS.map((option) => (
@@ -1481,12 +1588,16 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
         {FIELD({
           label: 'Currency',
           name: 'currency',
+          hint: isNote && !isForeignCurrency
+            ? 'A credit or debit note uses the currency of the invoice it corrects.'
+            : undefined,
           children: (
             <select
               id="invoice-currency"
               name="currency"
               value={currencyCode}
               onChange={handleCurrencyChange}
+              disabled={isNote}
               className="breeze-select"
             >
               {currencyOptions.map((c) => (
@@ -1505,7 +1616,10 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
           min: '0',
           step: '0.000001',
           placeholder: 'e.g. 3.75',
-          hint: 'Use the Saudi Central Bank daily rate for the date VAT becomes due. The VAT total is also reported to ZATCA in SAR at this rate.',
+          disabled: isNote,
+          hint: isNote
+            ? 'A credit or debit note uses the currency and exchange rate of the invoice it corrects.'
+            : 'Use the Saudi Central Bank daily rate for the date VAT becomes due. The VAT total is also reported to ZATCA in SAR at this rate.',
         })}
         {TEXT_FIELD({
           label: 'Note',
@@ -1521,6 +1635,35 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
           max: '100',
           step: '0.01',
           placeholder: '15',
+        })}
+        {FIELD({
+          label: 'Payment Status',
+          name: 'isPaid',
+          headingOnly: true,
+          hint: paidStatusHint,
+          children: (
+            <div className="breeze-paid-field" role="group" aria-labelledby="invoice-isPaid-heading">
+              <label className="breeze-check" htmlFor="invoice-isPaid">
+                <input
+                  id="invoice-isPaid"
+                  type="checkbox"
+                  className="breeze-check__box"
+                  checked={Boolean(formData.data.isPaid)}
+                  disabled={
+                    isUpdatingPaid ||
+                    isSubmitting ||
+                    Boolean(invoiceData?.isError) ||
+                    (Boolean(id) && !invoicePerms.update)
+                  }
+                  onChange={(e) => handleToggleInvoicePaid(e.target.checked)}
+                />
+                <span>Mark invoice as paid</span>
+              </label>
+              <span className={`breeze-pill ${formData.data.isPaid ? 'breeze-pill--success' : 'breeze-pill--muted'}`}>
+                {formData.data.isPaid ? 'Paid' : 'Unpaid'}
+              </span>
+            </div>
+          ),
         })}
       </div>
     </section>
@@ -1688,7 +1831,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
 
 
   const LINE_ITEMS_SECTION = () => {
-    const calculateTotal = (item) => getItemNetTotal(item).toFixed(2);
+    const calculateTotal = (item) => formatMinor(Math.round(getItemNetTotal(item) * 100));
 
     return (
       <section className="breeze-form-section">
@@ -1739,43 +1882,39 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
                       />
                     </td>
                     <td data-label="Qty">
-                      <input
+                      <FormattedNumberInput
                         aria-label={`Quantity, line ${index + 1}`}
-                        className={`breeze-line-items__input min-w-[5.5rem] [appearance:textfield] [-moz-appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none${quantityErrorLines.includes(index) ? ' breeze-form-input--invalid' : ''}`}
-                        type="number"
-                        min="1"
+                        className={`breeze-line-items__input min-w-[5.5rem] px-1${quantityErrorLines.includes(index) ? ' breeze-form-input--invalid' : ''}`}
+                        decimals={0}
+                        step={1}
+                        min={1}
                         max={MAX_LINE_QUANTITY}
-                        step="1"
-                        inputMode="numeric"
                         value={item.quantity}
                         onKeyDown={(e) => {
                           if (NON_INTEGER_KEYS.includes(e.key)) e.preventDefault();
                         }}
-                        onChange={(e) => handleChangeLineItem(index, 'quantity', e.target.value)}
+                        onChange={(value) => handleChangeLineItem(index, 'quantity', value)}
                       />
                     </td>
                     <td data-label={`Price (${currencyCode})`}>
-                      <input
-                        className="breeze-line-items__input"
-                        type="number"
-                        min="0"
-                        step="0.01"
+                      <FormattedNumberInput
+                        aria-label={`Price, line ${index + 1}`}
+                        className="breeze-line-items__input min-w-[6.75rem] px-1"
                         value={item.price}
-                        onChange={(e) => handleChangeLineItem(index, 'price', e.target.value)}
+                        onChange={(value) => handleChangeLineItem(index, 'price', value)}
                       />
                     </td>
                     <td data-label="Disc. Amt">
-                      <input
-                        className="breeze-line-items__input"
-                        type="number"
-                        min="0"
-                        step="0.01"
+                      <FormattedNumberInput
+                        aria-label={`Discount per unit, line ${index + 1}`}
+                        className="breeze-line-items__input min-w-[6.25rem] px-1"
                         value={item.discount_amount}
-                        onChange={(e) => handleChangeLineItem(index, 'discount_amount', e.target.value)}
+                        onChange={(value) => handleChangeLineItem(index, 'discount_amount', value)}
                       />
                     </td>
                     <td data-label="Disc. %">
                       <input
+                        aria-label={`Discount %, line ${index + 1}`}
                         className="breeze-line-items__input"
                         type="number"
                         min="0"
@@ -1884,7 +2023,16 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
   };
 
   const FOOTER_ACTION_BAR = () => {
-    const isDraftOrNew = !id || formData.data.status === 'DRAFT' || formData.data.status === '';
+    const canPrintProformaForInvoice = canPrintProforma(
+      id
+        ? {
+            ...(invoiceData?.data ?? {}),
+            _id: id,
+            status: formData.data.status,
+            invoiceType: formData.data.invoiceType,
+          }
+        : null
+    );
     const actionsDisabled = isSubmitting || invoiceData?.isError;
 
     const handleSendToZatcaAction = () => {
@@ -1937,18 +2085,18 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
           <div className="breeze-invoice-totals">
             <div className="breeze-invoice-totals__item">
               <p className="breeze-invoice-totals__label">Subtotal</p>
-              <p className="breeze-invoice-totals__value">{totals.subtotal} {currencyCode}</p>
+              <p className="breeze-invoice-totals__value">{formatMinor(totals.subtotalCents)} {currencyCode}</p>
             </div>
             <div className="breeze-invoice-totals__item">
               <p className="breeze-invoice-totals__label breeze-invoice-totals__label--vat">
                 VAT ({formData.data.vat}%)
               </p>
-              <p className="breeze-invoice-totals__value">{totals.vatAmount} {currencyCode}</p>
+              <p className="breeze-invoice-totals__value">{formatMinor(totals.vatCents)} {currencyCode}</p>
             </div>
             <div className="breeze-invoice-totals__item">
               <p className="breeze-invoice-totals__label">Grand Total</p>
               <p className="breeze-invoice-totals__value breeze-invoice-totals__value--grand">
-                {totals.grandTotal} {currencyCode}
+                {formatMinor(totals.grandTotalCents)} {currencyCode}
               </p>
             </div>
           </div>
@@ -1994,7 +2142,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
               <span className="material-symbols-outlined" aria-hidden="true">print</span>
               Print Invoice
             </button>
-            {isDraftOrNew ? (
+            {canPrintProformaForInvoice ? (
               <button
                 type="button"
                 onClick={handlePrintProformaAction}

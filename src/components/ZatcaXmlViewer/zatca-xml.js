@@ -11,6 +11,8 @@
  * drift.
  */
 
+import { formatMinor } from '../../utils/money.js';
+
 // *********** Parsing ***********
 
 export function parseXmlDocument(xml) {
@@ -57,10 +59,7 @@ export function toSarMinor(minor, exchangeRate) {
   return minor < 0 ? -sar : sar;
 }
 
-export function formatMinor(minor) {
-  if (minor == null) return '—';
-  return (minor / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
+export { formatMinor };
 
 // *********** QR (TLV) ***********
 

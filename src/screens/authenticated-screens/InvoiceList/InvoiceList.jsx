@@ -1,5 +1,5 @@
 // Packages
-import { Fragment, useMemo, useState, Suspense, use, useCallback } from 'react';
+import { Fragment, useMemo, useState, useRef, useEffect, Suspense, use, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useReactTable, getCoreRowModel, getSortedRowModel, getPaginationRowModel, flexRender } from '@tanstack/react-table';
@@ -10,6 +10,7 @@ import { useAtomValue } from 'jotai';
 import {
   InvoiceListRequest,
   InvoiceDeleteRequest,
+  InvoiceUpdatePaidRequest,
   InvoicePdfDownloadRequest,
   InvoiceProformaPdfDownloadRequest,
   InvoiceCreateCreditNoteRequest,
@@ -17,11 +18,12 @@ import {
   InvoiceSubmitToZatcaRequest,
   InvoiceCheckComplianceRequest,
 } from '../../../requests';
+import { HANDLED_RESPONSE_ERROR } from '../../../requests/api.config';
 
 // Utils 
 import { auth, loginInfo } from '../../../atoms';
 import { Footer, ErrorFallback, ConfirmModal, ZatcaXmlViewer } from '../../../components';
-import { DEFAULT_PAGE_SIZE, PAGINATION_PAGE_SIZES, decodeString, showToast, parseLoginInfo, getNormalizedModulePermissions, INVOICE_STATUSES, isInvoiceDeletable as canDeleteInvoice } from '../../../utils';
+import { DEFAULT_PAGE_SIZE, PAGINATION_PAGE_SIZES, decodeString, showToast, parseLoginInfo, getNormalizedModulePermissions, INVOICE_STATUSES, isInvoiceDeletable as canDeleteInvoice, canPrintProforma } from '../../../utils';
 
 const STATUS_FILTER_OPTIONS = [
   'DRAFT', 'SUBMITTED', 'PENDING_SUBMISSION',
@@ -31,6 +33,8 @@ const STATUS_FILTER_OPTIONS = [
 ];
 const INVOICE_TYPE_FILTER_OPTIONS = ['B2B', 'B2C', 'B2G', 'CREDIT_NOTE', 'DEBIT_NOTE'];
 const PAYMENT_TYPE_FILTER_OPTIONS = ['CASH', 'CREDIT_CARD', 'BANK_TRANSFER', 'CHECK', 'BANK_CARD', 'OTHER'];
+// No optimistic paid overrides (stable identity for the column memo).
+const NO_PAID_OVERRIDES = {};
 
 function InvoiceList() {
   const navigate = useNavigate();
@@ -57,6 +61,7 @@ function InvoiceList() {
     status: '',
     invoiceType: '',
     paymentType: '',
+    isPaid: '',
     fromDate: '',
     toDate: '',
   });
@@ -67,10 +72,12 @@ function InvoiceList() {
       page: pagination.pageIndex + 1,
       limit: pagination.pageSize,
       search: appliedSearchQuery || undefined,
-      sortBy: sorting.length > 0 ? `${sorting[0].id}:${sorting[0].desc ? 'desc' : 'asc'}` : undefined,
+      sortBy: sorting.length > 0 ? sorting[0].id : undefined,
+      sortOrder: sorting.length > 0 ? (sorting[0].desc ? 'desc' : 'asc') : undefined,
       status: filters.status || undefined,
       invoiceType: filters.invoiceType || undefined,
       paymentType: filters.paymentType || undefined,
+      isPaid: filters.isPaid !== '' ? filters.isPaid : undefined,
       fromDate: filters.fromDate ? new Date(filters.fromDate).toISOString() : undefined,
       toDate: filters.toDate ? new Date(`${filters.toDate}T23:59:59`).toISOString() : undefined,
     };
@@ -99,6 +106,7 @@ function InvoiceList() {
       status: '',
       invoiceType: '',
       paymentType: '',
+      isPaid: '',
       fromDate: '',
       toDate: '',
     });
@@ -229,6 +237,19 @@ function InvoiceList() {
                   </select>
                 </div>
                 <div>
+                  <label className="breeze-panel__label" htmlFor="invoice-filter-paid">Payment Status</label>
+                  <select
+                    id="invoice-filter-paid"
+                    value={filters.isPaid}
+                    onChange={(e) => handleFilterChange('isPaid', e.target.value)}
+                    className="breeze-select"
+                  >
+                    <option value="">All</option>
+                    <option value="true">Paid</option>
+                    <option value="false">Unpaid</option>
+                  </select>
+                </div>
+                <div>
                   <p className="breeze-panel__label">Date Range</p>
                   <div className="space-y-2">
                     <div>
@@ -325,6 +346,50 @@ function InvoiceList() {
   );
 }
 
+/**
+ * The Invoice Paid cell: a toggle for users who can update invoices, else a pill.
+ * A module-level component, so its identity is stable however often the columns
+ * are rebuilt (a new cell function would remount the cell and drop keyboard
+ * focus). The optimistic value, busy rows and handler come from the table meta;
+ * the optimistic value is read here because the table caches accessor values.
+ */
+function PaidStatusCell({ getValue, row, table }) {
+  const { paidOverrideValues, paidBusyIds, onTogglePaid, canUpdatePaid } = table.options.meta;
+  const paid = paidOverrideValues[row.original._id] ?? Boolean(getValue());
+  const isBusy = paidBusyIds.has(row.original._id);
+  const pill = (
+    <span className={`breeze-pill ${paid ? 'breeze-pill--success' : 'breeze-pill--muted'}`}>
+      {paid ? 'Paid' : 'Unpaid'}
+    </span>
+  );
+  if (!canUpdatePaid) return pill;
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={paid}
+      aria-label={`Paid status for ${row.original.invoiceNumber}`}
+      // aria-disabled, not disabled: a disabled button drops keyboard focus.
+      aria-disabled={isBusy}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!isBusy) onTogglePaid(row.original, !paid);
+      }}
+      className="inline-flex items-center gap-2 bg-transparent border-0 p-0 cursor-pointer aria-disabled:opacity-55 aria-disabled:cursor-not-allowed"
+    >
+      <span
+        aria-hidden="true"
+        className={`material-symbols-outlined text-[19px] leading-none ${
+          paid ? 'text-[var(--z3c-primary)]' : 'text-[var(--z3c-placeholder)]'
+        }`}
+      >
+        {paid ? 'check_box' : 'check_box_outline_blank'}
+      </span>
+      {pill}
+    </button>
+  );
+}
+
 function InvoicesTableContent({
   invoicesPromise,
   pagination,
@@ -365,6 +430,18 @@ function InvoicesTableContent({
   const [isDeleting, _isDeleting] = useState(false);
   const [isBulkDeleting, _isBulkDeleting] = useState(false);
   const [actionBusyId, _actionBusyId] = useState(null);
+  // Paid toggles in flight (several rows can be toggled at once). The ref is the
+  // synchronous guard against double clicks; the state drives rendering.
+  const paidInFlightRef = useRef(new Set());
+  const [paidBusyIds, _paidBusyIds] = useState(() => new Set());
+  // Optimistic paid values, valid only for the response they were made against:
+  // a refetch brings the server's values, which then win.
+  const responseRef = useRef(response);
+  useEffect(() => {
+    responseRef.current = response;
+  }, [response]);
+  const [paidOverrides, _paidOverrides] = useState({ source: null, values: NO_PAID_OVERRIDES });
+  const paidOverrideValues = paidOverrides.source === response ? paidOverrides.values : NO_PAID_OVERRIDES;
   const [isComplianceResponseModalOpen, _isComplianceResponseModalOpen] = useState(false);
   const [complianceResponseToShow, _complianceResponseToShow] = useState(null);
   const [isClearanceResponseModalOpen, _isClearanceResponseModalOpen] = useState(false);
@@ -558,6 +635,51 @@ function InvoicesTableContent({
     [decodedToken, refreshInvoices]
   );
 
+  /** Sets (or, with undefined, clears) a row's optimistic paid value. */
+  const setPaidOverride = useCallback((invoiceId, value) => {
+    const source = responseRef.current;
+    _paidOverrides((old) => {
+      const values = old.source === source ? { ...old.values } : {};
+      if (value === undefined) delete values[invoiceId];
+      else values[invoiceId] = value;
+      return { source, values };
+    });
+  }, []);
+
+  const setPaidBusy = useCallback((invoiceId, busy) => {
+    if (busy) paidInFlightRef.current.add(invoiceId);
+    else paidInFlightRef.current.delete(invoiceId);
+    _paidBusyIds(new Set(paidInFlightRef.current));
+  }, []);
+
+  // Paid status changes only isPaid/paidAt, so the row is updated in place
+  // rather than reloading the whole table.
+  const handleTogglePaid = useCallback(
+    async (invoice, nextPaid) => {
+      const invoiceId = invoice?._id;
+      if (!invoiceId || paidInFlightRef.current.has(invoiceId)) return;
+      setPaidBusy(invoiceId, true);
+      setPaidOverride(invoiceId, nextPaid);
+      try {
+        const res = await InvoiceUpdatePaidRequest(decodedToken, invoiceId, nextPaid);
+        const saved = res?.data ?? res;
+        setPaidOverride(invoiceId, typeof saved?.isPaid === 'boolean' ? saved.isPaid : nextPaid);
+        showToast(
+          nextPaid ? 'Invoice marked as paid!' : 'Invoice marked as unpaid!',
+          'success'
+        );
+      } catch (err) {
+        setPaidOverride(invoiceId, undefined);
+        if (!err?.[HANDLED_RESPONSE_ERROR]) {
+          showToast(err?.message || 'Failed to update invoice payment status', 'error');
+        }
+      } finally {
+        setPaidBusy(invoiceId, false);
+      }
+    },
+    [decodedToken, setPaidBusy, setPaidOverride]
+  );
+
   const handleRowClick = useCallback((row, event) => {
     if (!row.original?._id) return;
     if (
@@ -680,17 +802,11 @@ function InvoicesTableContent({
         ),
       },
       {
-        accessorKey: 'invoicePaid',
+        id: 'isPaid',
+        accessorFn: (row) => Boolean(row.isPaid),
         header: 'Invoice Paid',
         enableSorting: true,
-        cell: ({ getValue }) => {
-          const paid = getValue();
-          return (
-            <span className={`breeze-pill ${paid === 'Yes' ? 'breeze-pill--success' : 'breeze-pill--muted'}`}>
-              {paid}
-            </span>
-          );
-        },
+        cell: PaidStatusCell,
       },
       {
         accessorKey: 'invoiceType',
@@ -718,7 +834,11 @@ function InvoicesTableContent({
         enableSorting: true,
         cell: ({ getValue, row }) => {
           const currency = row.original.currency || 'SAR';
-          return <span className="font-bold">{getValue()?.toLocaleString()} {currency}</span>;
+          const value = getValue();
+          const amount = value == null
+            ? ''
+            : Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          return <span className="font-bold">{amount} {currency}</span>;
         },
       },
       {
@@ -738,7 +858,7 @@ function InvoicesTableContent({
           const canCreateCreditNote = !!statusConfig?.canCreateCreditNote;
           const canCreateDebitNote = !!statusConfig?.canCreateDebitNote;
           const canCheckCompliance = !!statusConfig?.canCheckCompliance;
-          const canPrintProforma = row.original.status === 'DRAFT';
+          const canPrintProformaForRow = canPrintProforma(row.original);
           const hasZatcaXml = [row.original.compliance, row.original.clearance].some(
             (result) => result && Object.keys(result).length > 0
           );
@@ -773,7 +893,7 @@ function InvoicesTableContent({
                 disabled={isBusy}
                 onClick={() => handlePrintInvoice(row.original._id)}
               />
-              {canPrintProforma && (
+              {canPrintProformaForRow && (
                 <ActionButton
                   tooltip="Print Proforma"
                   label="Print proforma invoice"
@@ -863,6 +983,7 @@ function InvoicesTableContent({
       handleReportToZatca,
       handleCheckCompliance,
       actionBusyId,
+      invoicePerms.update,
       isInvoiceDeletable,
     ]
   );
@@ -954,6 +1075,7 @@ function InvoicesTableContent({
       pagination,
     },
     enableRowSelection: (row) => isInvoiceDeletable(row.original),
+    meta: { paidOverrideValues, paidBusyIds, onTogglePaid: handleTogglePaid, canUpdatePaid: invoicePerms.update },
   });
 
   const handleConfirmBulkDelete = useCallback(() => {

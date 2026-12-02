@@ -19,6 +19,7 @@ export { default as InvoiceListRequest } from './invoice-list.request';
 export { default as InvoiceCreateRequest } from './invoice-create.request';
 export { default as InvoiceDetailRequest } from './invoice-detail.request';
 export { default as InvoiceUpdateRequest } from './invoice-update.request';
+export { default as InvoiceUpdatePaidRequest } from './invoice-update-paid.request';
 export { default as InvoiceDeleteRequest } from './invoice-delete.request';
 export { default as InvoiceSubmitToZatcaRequest } from './invoice-submit-to-zatca.request';
 export { default as InvoicePdfDownloadRequest } from './invoice-pdf-download.request';
