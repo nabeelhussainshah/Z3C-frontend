@@ -47,7 +47,7 @@ async function newInvoice(page, { customer = 'Acme Corp', lines = 1 } = {}) {
     if (i > 0) await page.getByRole('button', { name: 'Add item' }).click();
     await page.getByPlaceholder('Description of product...').nth(i).fill(`Item ${i + 1}`);
     await page.getByPlaceholder('SKU').nth(i).fill(`P-${i + 1}`);
-    await row(page, i).locator('input[type="number"]').nth(1).fill('100');
+    await row(page, i).locator('input[aria-label^="Price, line"]').fill('100');
   }
 }
 

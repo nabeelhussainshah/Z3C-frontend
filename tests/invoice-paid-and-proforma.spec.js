@@ -323,7 +323,7 @@ test.describe('Invoice form: paid status', () => {
     const lineRow = page.getByPlaceholder('Description of product...').locator('xpath=ancestor::tr');
     await page.getByPlaceholder('Description of product...').fill('Advisory service');
     await page.getByPlaceholder('SKU').fill('ADV-1');
-    await lineRow.locator('input[type="number"]').nth(1).fill('250');
+    await lineRow.locator('input[aria-label^="Price, line"]').fill('250');
 
     const paidToggle = page.getByLabel('Mark invoice as paid');
     await expect(paidToggle).not.toBeChecked();

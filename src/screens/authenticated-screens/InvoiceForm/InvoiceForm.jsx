@@ -9,8 +9,8 @@ import { useAtomValue } from 'jotai';
 import { InvoiceCreateRequest, InvoiceDetailRequest, InvoiceUpdateRequest, InvoiceUpdatePaidRequest, InvoiceCheckComplianceRequest, InvoiceSubmitToZatcaRequest, InvoicePdfDownloadRequest, InvoiceProformaPdfDownloadRequest, CustomerListRequest, CurrencyListRequest, VatExemptionCodesRequest } from '../../../requests';
 
 // Utils
-import { Footer, ErrorFallback, ZatcaXmlViewer } from '../../../components';
-import { showToast, preventEnterSubmit, validateSubmissionData, decodeString, INVOICE_STATUSES, parseLoginInfo, getNormalizedModulePermissions, OUT_OF_SCOPE_CODE, isVatZero, vatRateError, groupExemptionCodes, matchExemptionCodeByText, nextExemptionReason, validateLineExemptions, canPrintProforma } from '../../../utils';
+import { Footer, ErrorFallback, ZatcaXmlViewer, FormattedNumberInput } from '../../../components';
+import { showToast, preventEnterSubmit, validateSubmissionData, decodeString, INVOICE_STATUSES, parseLoginInfo, getNormalizedModulePermissions, OUT_OF_SCOPE_CODE, isVatZero, vatRateError, groupExemptionCodes, matchExemptionCodeByText, nextExemptionReason, validateLineExemptions, canPrintProforma, formatMinor } from '../../../utils';
 import { HANDLED_RESPONSE_ERROR } from '../../../requests/api.config';
 import { auth, loginInfo } from '../../../atoms';
 
@@ -275,7 +275,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
     const vatAmount = (vatCents / 100).toFixed(2);
     const grandTotal = ((totalCents + vatCents) / 100).toFixed(2);
 
-    return { subtotal, vatAmount, grandTotal };
+    return { subtotal, vatAmount, grandTotal, subtotalCents: totalCents, vatCents, grandTotalCents: totalCents + vatCents };
   }, [lineItems, formData.data.vat]);
 
   useEffect(() => {
@@ -1367,8 +1367,14 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
           };
         }
 
-        // Handle quantity or price change - recalculate discount_amount from percentage based on new unit price
-        if (field === 'quantity' || field === 'price') {
+        // The discount is per unit, so a quantity change leaves it as entered
+        // (recomputing it from the 2-decimal percentage would drift).
+        if (field === 'quantity') {
+          return { ...item, quantity: formattedValue };
+        }
+
+        // Price change - recalculate discount_amount from percentage based on new unit price
+        if (field === 'price') {
           const updatedItem = {
             ...item,
             [field]: formattedValue,
@@ -1825,7 +1831,7 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
 
 
   const LINE_ITEMS_SECTION = () => {
-    const calculateTotal = (item) => getItemNetTotal(item).toFixed(2);
+    const calculateTotal = (item) => formatMinor(Math.round(getItemNetTotal(item) * 100));
 
     return (
       <section className="breeze-form-section">
@@ -1876,43 +1882,39 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
                       />
                     </td>
                     <td data-label="Qty">
-                      <input
+                      <FormattedNumberInput
                         aria-label={`Quantity, line ${index + 1}`}
-                        className={`breeze-line-items__input min-w-[5.5rem] [appearance:textfield] [-moz-appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none${quantityErrorLines.includes(index) ? ' breeze-form-input--invalid' : ''}`}
-                        type="number"
-                        min="1"
+                        className={`breeze-line-items__input min-w-[5.5rem]${quantityErrorLines.includes(index) ? ' breeze-form-input--invalid' : ''}`}
+                        decimals={0}
+                        step={1}
+                        min={1}
                         max={MAX_LINE_QUANTITY}
-                        step="1"
-                        inputMode="numeric"
                         value={item.quantity}
                         onKeyDown={(e) => {
                           if (NON_INTEGER_KEYS.includes(e.key)) e.preventDefault();
                         }}
-                        onChange={(e) => handleChangeLineItem(index, 'quantity', e.target.value)}
+                        onChange={(value) => handleChangeLineItem(index, 'quantity', value)}
                       />
                     </td>
                     <td data-label={`Price (${currencyCode})`}>
-                      <input
-                        className="breeze-line-items__input"
-                        type="number"
-                        min="0"
-                        step="0.01"
+                      <FormattedNumberInput
+                        aria-label={`Price, line ${index + 1}`}
+                        className="breeze-line-items__input min-w-[6.75rem] px-1"
                         value={item.price}
-                        onChange={(e) => handleChangeLineItem(index, 'price', e.target.value)}
+                        onChange={(value) => handleChangeLineItem(index, 'price', value)}
                       />
                     </td>
                     <td data-label="Disc. Amt">
-                      <input
-                        className="breeze-line-items__input"
-                        type="number"
-                        min="0"
-                        step="0.01"
+                      <FormattedNumberInput
+                        aria-label={`Discount per unit, line ${index + 1}`}
+                        className="breeze-line-items__input min-w-[6.25rem] px-1"
                         value={item.discount_amount}
-                        onChange={(e) => handleChangeLineItem(index, 'discount_amount', e.target.value)}
+                        onChange={(value) => handleChangeLineItem(index, 'discount_amount', value)}
                       />
                     </td>
                     <td data-label="Disc. %">
                       <input
+                        aria-label={`Discount %, line ${index + 1}`}
                         className="breeze-line-items__input"
                         type="number"
                         min="0"
@@ -2083,18 +2085,18 @@ function InvoiceFormContent({ id, invoicePromise, decodedToken, navigate }) {
           <div className="breeze-invoice-totals">
             <div className="breeze-invoice-totals__item">
               <p className="breeze-invoice-totals__label">Subtotal</p>
-              <p className="breeze-invoice-totals__value">{totals.subtotal} {currencyCode}</p>
+              <p className="breeze-invoice-totals__value">{formatMinor(totals.subtotalCents)} {currencyCode}</p>
             </div>
             <div className="breeze-invoice-totals__item">
               <p className="breeze-invoice-totals__label breeze-invoice-totals__label--vat">
                 VAT ({formData.data.vat}%)
               </p>
-              <p className="breeze-invoice-totals__value">{totals.vatAmount} {currencyCode}</p>
+              <p className="breeze-invoice-totals__value">{formatMinor(totals.vatCents)} {currencyCode}</p>
             </div>
             <div className="breeze-invoice-totals__item">
               <p className="breeze-invoice-totals__label">Grand Total</p>
               <p className="breeze-invoice-totals__value breeze-invoice-totals__value--grand">
-                {totals.grandTotal} {currencyCode}
+                {formatMinor(totals.grandTotalCents)} {currencyCode}
               </p>
             </div>
           </div>

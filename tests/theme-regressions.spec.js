@@ -255,7 +255,7 @@ async function newValidInvoice(page, extraRoutes = []) {
   await page.getByText('Acme Corp', { exact: true }).click();
   await page.getByPlaceholder('Description of product...').fill('Consulting');
   await page.getByPlaceholder('SKU').fill('C-1');
-  await page.getByPlaceholder('Description of product...').locator('xpath=ancestor::tr').locator('input[type="number"]').nth(1).fill('100');
+  await page.getByPlaceholder('Description of product...').locator('xpath=ancestor::tr').locator('input[aria-label^="Price, line"]').fill('100');
   return calls;
 }
 

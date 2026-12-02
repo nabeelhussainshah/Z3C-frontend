@@ -37,11 +37,10 @@ async function mockForm(page, { invoice } = {}) {
 }
 
 const row = (page, i = 0) => page.getByPlaceholder('Description of product...').nth(i).locator('xpath=ancestor::tr');
-// number inputs in a row: [0] qty, [1] price, [2] discount per unit, [3] discount %
 const qty = (page, i = 0) => page.getByLabel(`Quantity, line ${i + 1}`);
-const price = (page, i = 0) => row(page, i).locator('input[type="number"]').nth(1);
-const discount = (page, i = 0) => row(page, i).locator('input[type="number"]').nth(2);
-const discountPct = (page, i = 0) => row(page, i).locator('input[type="number"]').nth(3);
+const price = (page, i = 0) => page.getByLabel(`Price, line ${i + 1}`);
+const discount = (page, i = 0) => page.getByLabel(`Discount per unit, line ${i + 1}`);
+const discountPct = (page, i = 0) => page.getByLabel(`Discount %, line ${i + 1}`);
 const lineTotal = (page, i = 0) => row(page, i).locator('td.breeze-line-items__total');
 const summary = (page) =>
   page.evaluate(() =>
@@ -131,6 +130,59 @@ test.describe('Line quantity on the invoice form', () => {
     await expect(qty(page)).toHaveValue('13');
   });
 
+  test('line totals and the summary show thousands separators, as on the PDF', async ({ page }) => {
+    const calls = await mockForm(page);
+    await signIn(page);
+    await newInvoice(page, 3);
+
+    await price(page, 0).fill('844632.24');
+    await discount(page, 0).fill('842440.9');
+    await qty(page, 0).fill('10');
+    await price(page, 1).fill('662294.26');
+    await price(page, 2).fill('84.05');
+    await qty(page, 2).fill('11');
+
+    await expect(discount(page, 0)).toHaveValue('842,440.90'); // a quantity change keeps the typed per-unit discount
+    await expect(price(page, 0)).toHaveValue('844,632.24');
+    await expect(price(page, 1)).toHaveValue('662,294.26');
+    await expect(lineTotal(page, 0)).toHaveText('21,913.40');
+    await expect(lineTotal(page, 1)).toHaveText('662,294.26');
+    await expect(lineTotal(page, 2)).toHaveText('924.55');
+    expect(await summary(page)).toEqual(['685,132.21 SAR', '102,769.83 SAR', '787,902.04 SAR']);
+
+    // the request still carries a plain number
+    await choose(page, 'Create');
+    await expect.poll(() => callsTo(calls, 'POST', '/invoices/excl-customer').length).toBe(1);
+    expect(String(callsTo(calls, 'POST', '/invoices/excl-customer')[0].body.grandTotal)).toBe('787902.04');
+  });
+
+  test('qty, price and discount show thousands separators, also while typing', async ({ page }) => {
+    await mockForm(page);
+    await signIn(page);
+    await newInvoice(page);
+
+    await qty(page).fill('1500');
+    await expect(qty(page)).toHaveValue('1,500');
+    await price(page).fill('844632.24');
+    await expect(price(page)).toHaveValue('844,632.24');
+    await discount(page).fill('2440.9');
+    await expect(discount(page)).toHaveValue('2,440.9'); // decimals as typed while editing
+    await qty(page).click();
+    await expect(discount(page)).toHaveValue('2,440.90'); // padded once the field is left
+    await expect(qty(page)).toHaveValue('1,500'); // focusing does not change the text
+
+    // typing in the middle keeps the cursor after the digit just typed
+    await price(page).fill('1234.5');
+    await expect(price(page)).toHaveValue('1,234.5');
+    await price(page).evaluate((el) => el.setSelectionRange(0, 0)); // cursor before the first digit
+    await price(page).pressSequentially('98');
+    await expect(price(page)).toHaveValue('981,234.5');
+
+    await price(page).fill('1,234.5'); // a typed or pasted comma is dropped
+    await qty(page).click();
+    await expect(price(page)).toHaveValue('1,234.50');
+  });
+
   test('a percentage discount stays per unit when the quantity changes', async ({ page }) => {
     await mockForm(page);
     await signIn(page);
@@ -138,9 +190,9 @@ test.describe('Line quantity on the invoice form', () => {
 
     await price(page).fill('99.99');
     await discountPct(page).fill('12.5');
-    await expect(discount(page)).toHaveValue('12.5'); // 12.49875 → 12.50 per unit
+    await expect(discount(page)).toHaveValue('12.50'); // 12.49875 → 12.50 per unit
     await qty(page).fill('3');
-    await expect(discount(page)).toHaveValue('12.5');
+    await expect(discount(page)).toHaveValue('12.50');
     await expect(lineTotal(page)).toHaveText('262.47'); // (99.99 − 12.50) × 3
   });
 
